@@ -1,9 +1,14 @@
 """REST API for text anonymization using Presidio."""
 
+import os
 from flask import Flask, request, jsonify
 from anonymizer import TextAnonymizer
 
 app = Flask(__name__)
+
+# Production settings
+app.config['ENV'] = os.getenv('FLASK_ENV', 'production')
+app.config['DEBUG'] = os.getenv('FLASK_DEBUG', 'False').lower() == 'true'
 
 anonymizer = None
 
@@ -157,4 +162,6 @@ def method_not_allowed(error):
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    # In production, use Gunicorn instead: gunicorn -w 4 -b 0.0.0.0:5000 main:app
+    port = int(os.getenv('PORT', 5000))
+    app.run(host="0.0.0.0", port=port, debug=app.config['DEBUG'])
