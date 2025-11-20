@@ -1,38 +1,160 @@
-from presidio_analyzer import AnalyzerEngine
-from presidio_analyzer.nlp_engine import NlpEngineProvider
-from presidio_anonymizer import AnonymizerEngine
-from presidio_anonymizer.entities import OperatorConfig
+"""REST API for text anonymization using Presidio."""
 
-text = ""
-with open("input.txt", "r") as file:
-    text = file.read()
+from flask import Flask, request, jsonify
+from anonymizer import TextAnonymizer
 
-configuration = {
-    "nlp_engine_name": "spacy",
-    "models": [{"lang_code": "lt", "model_name": "lt_core_news_lg"}],
-}
+app = Flask(__name__)
 
-provider = NlpEngineProvider(nlp_configuration=configuration)
-nlp_engine = provider.create_engine()
-anon_engine = AnonymizerEngine()
+anonymizer = None
 
-analyzer = AnalyzerEngine(
-    nlp_engine=nlp_engine,
-    supported_languages=["lt"],
-)
-results = analyzer.analyze(text=text, language="lt")
 
-anon_results = anon_engine.anonymize(
-    text=text,
-    analyzer_results=results,
-    operators={
-        "PERSON": OperatorConfig("replace", {"new_value": "[PERSON]"}),
-        "EMAIL_ADDRESS": OperatorConfig("replace", {"new_value": "[EMAIL]"}),
-        "PHONE_NUMBER": OperatorConfig("replace", {"new_value": "[PHONE]"}),
-        "LOCATION": OperatorConfig("keep"),
-        "DATE_TIME": OperatorConfig("keep"),
-        "DEFAULT": OperatorConfig("replace", {"new_value": "[REDACTED]"}),
-    },
-)
+def get_anonymizer():
+    """Lazy load the anonymizer on first use."""
+    global anonymizer
+    if anonymizer is None:
+        anonymizer = TextAnonymizer()
+    return anonymizer
 
-print(anon_results.text)
+
+@app.route("/health", methods=["GET"])
+def health():
+    """Health check endpoint."""
+    return jsonify({"status": "ok"}), 200
+
+
+@app.route("/anonymize", methods=["POST"])
+def anonymize():
+    """Anonymize text endpoint.
+
+    Request JSON:
+    {
+        "text": "Text to anonymize",
+        "language": "lt" (optional, defaults to "lt"),
+        "operators": {
+            "PERSON": {"type": "replace", "params": {"new_value": "[PERSON]"}},
+            ...
+        } (optional, uses defaults if not provided)
+    }
+
+    Response:
+    {
+        "anonymized_text": "Result text",
+        "success": true
+    }
+    """
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({
+                "error": "Request body must be JSON",
+                "success": False
+            }), 400
+
+        text = data.get("text")
+        language = data.get("language", "lt")
+        operators = data.get("operators")
+
+        # Validate input
+        if not text:
+            return jsonify({
+                "error": "Text field is required and must not be empty",
+                "success": False
+            }), 400
+
+        if not isinstance(text, str):
+            return jsonify({
+                "error": "Text field must be a string",
+                "success": False
+            }), 400
+
+        anon = get_anonymizer()
+        anonymized_text = anon.anonymize(
+            text=text, language=language, operators=operators)
+
+        return jsonify(
+            {"anonymized_text": anonymized_text, "success": True}
+        ), 200
+
+    except ValueError as e:
+        return jsonify({"error": str(e), "success": False}), 400
+    except Exception as e:
+        return jsonify({
+            "error": f"Internal server error: {str(e)}",
+            "success": False
+        }), 500
+
+
+@app.route("/anonymize_batch", methods=["POST"])
+def anonymize_batch():
+    """Anonymize multiple texts in a batch.
+
+    Request JSON:
+    {
+        "texts": ["text1", "text2", ...],
+        "language": "lt" (optional),
+        "operators": {...} (optional)
+    }
+
+    Response:
+    {
+        "anonymized_texts": ["result1", "result2", ...],
+        "success": true
+    }
+    """
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({
+                "error": "Request body must be JSON",
+                "success": False
+            }), 400
+
+        texts = data.get("texts", [])
+        language = data.get("language", "lt")
+        operators = data.get("operators")
+
+        if not isinstance(texts, list) or len(texts) == 0:
+            return jsonify({
+                "error": "Texts field must be a non-empty list",
+                "success": False
+            }), 400
+
+        anon = get_anonymizer()
+        anonymized_texts = []
+
+        for text in texts:
+            if not isinstance(text, str):
+                return jsonify({
+                    "error": "All items in texts list must be strings",
+                    "success": False
+                }), 400
+            anonymized_texts.append(anon.anonymize(
+                text=text, language=language, operators=operators))
+
+        return jsonify(
+            {"anonymized_texts": anonymized_texts, "success": True}
+        ), 200
+
+    except ValueError as e:
+        return jsonify({"error": str(e), "success": False}), 400
+    except Exception as e:
+        return jsonify({
+            "error": f"Internal server error: {str(e)}",
+            "success": False
+        }), 500
+
+
+@app.errorhandler(404)
+def not_found(error):
+    """Handle 404 errors."""
+    return jsonify({"error": "Endpoint not found", "success": False}), 404
+
+
+@app.errorhandler(405)
+def method_not_allowed(error):
+    """Handle 405 errors."""
+    return jsonify({"error": "Method not allowed", "success": False}), 405
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)
